@@ -308,9 +308,15 @@ function tickConverter(division, tempos) {
     us = t.usPerBeat || us;
     map.push({ tick: lastTick, sec: lastSec, us });
   }
+  // 二分搜尋最後一個 tick <= 目標的段落：線性掃描在「每個音前都有 tempo」的演奏錄製檔
+  // 是 O(音符 × tempo)，1.2 MB 的檔案量到 4 秒主執行緒卡頓
   return (tick) => {
-    let seg = { tick: 0, sec: 0, us: 500000 };
-    for (const m of map) { if (m.tick > tick) break; seg = m; }
+    let lo = 0, hi = map.length - 1, seg = null;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (map[mid].tick <= tick) { seg = map[mid]; lo = mid + 1; } else hi = mid - 1;
+    }
+    seg ||= { tick: 0, sec: 0, us: 500000 };
     return seg.sec + ((tick - seg.tick) * seg.us) / (division * 1e6);
   };
 }

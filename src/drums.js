@@ -7,7 +7,7 @@
 // 鼓是 one-shot：MIDI 的 note-off 不該把它切掉（真實的鼓打下去就是讓它響完），
 // 這跟旋律樂器的 release 淡出不一樣。
 
-import { prepareSample } from './samples.js';
+import { prepareSample, CACHE_NAME } from './samples.js';
 
 /** 真實鼓組在 renderMidi／樂器選單裡的名字（跟 chip／real／sampled:<樂器> 並列）。 */
 export const SAMPLE_KIT = 'sampled:kit';
@@ -45,7 +45,7 @@ export class SampledKit {
     this._loading = new Map();
     this.loadedCount = 0;
     this.total = 0;
-    this.cacheName = 'chiptune-samples-v1';   // 跟旋律樂器的樣本共用同一個快取
+    this.cacheName = CACHE_NAME;   // 跟旋律樂器的樣本共用同一個快取（名字寫死成 v1 時會被 samples.js 的舊版清理刪掉）
   }
 
   get ctx() {
@@ -124,7 +124,7 @@ export class SampledKit {
         return;
       }
       try {
-        let res = cache ? await cache.match(job.url) : null;
+        let res = cache ? await caches.match(job.url) : null;   // 含 service worker 預快取的那份
         if (!res) {
           res = await get(job.url);
           if (res && res.ok && cache) { try { cache.put(job.url, res.clone()); } catch {} }

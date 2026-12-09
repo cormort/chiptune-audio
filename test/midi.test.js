@@ -179,3 +179,21 @@ test('a pedalled sampled piano gets sympathetic resonance in the export, an unpe
   // 放開踏板（t = 2 s）之後，制音器在 0.2 秒內把共鳴壓到聽不到
   assert.ok(energy(res, 2.2 * 44100, 2.5 * 44100) < 1e-4 * energy(res, 1.5 * 44100, 2 * 44100), 'dampers must stop the resonance');
 });
+
+test('parseMidi: a tempo change before every note stays linear (was O(notes × tempos), 4 s for 1.2 MB)', () => {
+  // 演奏錄製的 MIDI 常常每個音前都有一個 tempo 事件（rubato）
+  const n = 40000;
+  const events = [];
+  for (let i = 0; i < n; i++) {
+    events.push([0, ...tempo(i % 2 ? 250000 : 500000)], [0, 0x90, 60, 100], [96, 0x80, 60, 0]);
+  }
+  const t0 = performance.now();
+  const midi = parseMidi(smf(0, 96, [track(events)]));
+  const ms = performance.now() - t0;
+  const notes = midi.tracks[0].notes;
+  assert.equal(notes.length, n);
+  // 一拍 96 tick，交替 0.5 s／0.25 s：第 i 個音開始在 0.375·i（偶數拍先）
+  assert.ok(Math.abs(notes[1].time - 0.5) < 1e-9 && Math.abs(notes[2].time - 0.75) < 1e-9);
+  assert.ok(Math.abs(notes[n - 1].time - (0.375 * (n - 2) + 0.5)) < 1e-6);
+  assert.ok(ms < 1000, `parsing took ${ms.toFixed(0)} ms`);
+});

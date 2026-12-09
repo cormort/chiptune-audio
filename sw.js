@@ -7,7 +7,7 @@
 // `cache-control: max-age=600`, and without it a freshly deployed worker would
 // precache whatever the browser still had lying around — the app would then
 // serve a mix of two versions for up to ten minutes.
-const VERSION = 'v44';
+const VERSION = 'v45';
 /** 外殼（HTML／JS／CSS）每次部署都換。 */
 const APP_CACHE = `chiptune-app-${VERSION}`;
 /** 音檔（鼓組、卡林巴、長笛、弦樂群、吉他…約 9.5 MB）用**清單的雜湊**當版本：
@@ -540,9 +540,14 @@ self.addEventListener('fetch', (e) => {
       // 不然每播一個樂器，它的幾十個 mp3 都會在背景再下載一次（手機流量白白燒掉）。
       if (hit) return hit;
     }
+    // 不在預快取清單裡的樣本（鋼琴等力度層，用到才抓）由引擎自己存進 chiptune-samples-*；
+    // 這裡再存一份就是同一批幾十 MB 在手機上佔兩倍空間
+    // （預快取清單裡的音檔還是這裡存：背景預抓還沒補到它而已）
+    const path = new URL(req.url).pathname;
+    const own = !/\/samples\//.test(path) || MEDIA.some((p) => path.endsWith(`/${p}`));
     const refresh = fetch(req, bypassHttpCache(req.url)).then((res) => {
       // Opaque (cross-origin no-cors) font responses report status 0 but are fine to keep.
-      if (res.ok || res.type === 'opaque') cache.put(req, res.clone());
+      if (own && (res.ok || res.type === 'opaque')) cache.put(req, res.clone());
       return res;
     });
     if (hit) {
