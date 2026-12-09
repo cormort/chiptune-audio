@@ -259,6 +259,35 @@ node test/defects.probe.js src        # 缺陷探測：優化後
 
 ---
 
+## 六、第二輪審查（2026-12-09，PR #3）
+
+範圍：第一輪之後新增的 74 個 commit（MIDI、取樣樂器、鼓組、service worker 等約 1.6 萬行）。合成核心第一輪已審過，這輪不重看；DSP 部分（共鳴弦、FFT 卷積）已有測試鎖住，沒有逐行重推。
+
+找到 5 個問題，全部已修。每一個都有迴歸測試，而且**確認過這些測試在修復前的程式上會失敗**。
+
+| # | 嚴重度 | 位置 | 問題 | 實測 | 修法 |
+|---|---|---|---|---|---|
+| B1 | 🔵 | `src/midi.js` `tickConverter` | 每個音符都線性掃描整張 tempo 表，複雜度是 O(音符 × tempo) | 演奏錄製的 MIDI 常常每個音前都有一個 tempo 事件；1.2 MB 的檔案在主執行緒上卡 **4083 ms** | 改用二分搜尋，降到 **33 ms**，結果相同 |
+| B2 | 🟠 | `src/samples.js` `_load` | 樂器載入到 6 個音高時，會以**未正規化**的音量提早發布。這時彈過的音被 `bufferFor` 複製成 AudioBuffer 並快取；之後 `normalizeInstrument` 只就地修改 pcm，快取的 AudioBuffer 不會跟著變 | 鋼琴的倍率約 2，載入期間彈過的音整個工作階段都**小 6 dB** | 正規化後清掉 `_buffers` 與 `_ownCache` |
+| B3 | 🟠 | `src/samples.js` `_load` | 「只補缺的」重抓路徑：上次的樣本已經乘過倍率，新抓的還沒，最後的中位數被舊的那一半帶走 | 補齊後一半的音是 0.70、一半是 0.35 | 新抓的樣本先乘上上次的累計倍率（`gain` 改為累計值） |
+| B4 | 🟡 | `src/drums.js` | 註解寫「跟旋律樂器共用同一個快取」，但名稱寫死成 `chiptune-samples-v1`。`samples.js` 升到 v3 之後，會刪掉其他版本的 `chiptune-samples-*` | 鼓組快取每個工作階段都被刪除再重建 | `samples.js` 匯出 `CACHE_NAME`，兩邊共用 |
+| B5 | 🔵 | `sw.js`、`src/samples.js`、`src/drums.js` | 樣本存兩份：SW 兩個快取都沒命中時，會把隨選下載的樣本存進音檔快取，引擎又存一份；SW 預快取的音檔，引擎也會用自己的快取再存一份 | 鋼琴力度層（repo 裡共 42 MB）與預快取音檔（約 11 MB）在手機上佔兩倍空間 | SW 不存清單外的 `samples/`（清單內的照存）；引擎改用 `caches.match()` 查所有快取。`VERSION` 升到 v45 |
+
+### 驗證
+
+- `npm test` 與 `npm run test:direct`：187/187 通過（新增 5 個：`test/midi.test.js` 1 個、`test/samples.test.js` 3 個、`test/sw.test.js` 1 個）
+- 判別性：先把 `src/` 與 `sw.js` 退回修復前跑一次，5 個新測試全部失敗
+- 瀏覽器實測：SW v45；選了平台鋼琴之後，240 個樣本只在 `chiptune-samples-v3`，鼓組 101 個、卡林巴 17 個只在 `chiptune-media-*`，每個檔案只存一份；彈琴時 console 沒有錯誤
+- 合併後 GitHub Pages 部署成功，線上 `sw.js` 為 v45
+
+### 看過但沒動
+
+- `src/engine.js`：沒有發現問題。
+- `src/midi.js` 的解析器：信任邊界的防護完整（pending note 上限 `MAX_PENDING_NOTES`、找 MThd 時檢查合理性、渲染長度上限 `MAX_MIDI_SECONDS`）。
+- 第一輪記下的「四種情緒的峰值都恰好是 0.9000（gain staging 沒有控制）」仍維持原狀，理由跟當時一樣：改了會破壞既有 seed 的 parity。
+
+---
+
 ## 附錄：檔案清單
 
 | 路徑 | 說明 |
