@@ -146,3 +146,31 @@ test('a cold install survives a flaky network and never blocks on the audio', as
   await Promise.all(waited4);
   assert.equal(calls.fetch.length, before, 'the audio was fetched again even though it is complete');
 });
+
+test('the worker does not keep a second copy of samples the engine caches itself', async () => {
+  const store = new Map();
+  const cacheOf = (name) => {
+    if (!store.has(name)) store.set(name, new Map());
+    const entries = store.get(name);
+    return { put: async (req, res) => entries.set(String(req.url || req), res), match: async () => undefined };
+  };
+  const listeners = new Map();
+  globalThis.self = { addEventListener: (type, fn) => listeners.set(type, fn), skipWaiting: async () => {}, clients: { claim: async () => {}, matchAll: async () => [] } };
+  globalThis.location = { href: 'https://example.test/app/sw.js', origin: 'https://example.test' };
+  globalThis.caches = { open: async (name) => cacheOf(name), keys: async () => [...store.keys()], delete: async () => true };
+  globalThis.fetch = async () => ({ ok: true, type: 'basic', clone() { return this; } });
+  await import(`../sw.js?fetch-${Date.now()}`);
+  const fetchFor = async (path) => {
+    let p;
+    listeners.get('fetch')({ request: { method: 'GET', url: `https://example.test/app/${path}` }, respondWith: (x) => { p = x; }, waitUntil: () => {} });
+    await p;
+    await new Promise((r) => setTimeout(r, 0));
+  };
+  await fetchFor('samples/velocity/grand/60-m4.mp3');   // 用到才抓的鋼琴：引擎自己存
+  await fetchFor('samples/kalimba/60.mp3');             // 預快取清單裡的：還是這裡存
+  await fetchFor('some-page.html');                     // 其他同源檔案：照舊
+  const kept = [...store.values()].flatMap((m) => [...m.keys()]);
+  assert.ok(!kept.some((u) => u.includes('/velocity/')), 'an on-demand sample was stored twice');
+  assert.ok(kept.some((u) => u.endsWith('samples/kalimba/60.mp3')), 'a precached sample was not stored');
+  assert.ok(kept.some((u) => u.endsWith('some-page.html')));
+});

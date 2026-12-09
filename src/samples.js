@@ -49,7 +49,7 @@ export { GUITAR_INSTRUMENTS } from './guitar-library.js';
 
 // 快取命中就不再重抓，所以**同名檔案的內容換了**（例如鋼琴從 5 秒改成取到 −60 dB）
 // 就要換這個名字；舊的那一份在 _load 開快取時刪掉。
-const CACHE_NAME = 'chiptune-samples-v3';
+export const CACHE_NAME = 'chiptune-samples-v3';   // drums.js 也用這個（共用同一個快取，才不會被下面的清理刪掉）
 const CACHE_PREFIX = 'chiptune-samples-';
 /** 載入一個樂器時同時幾條連線（跟 sw.js 的 FILL_WORKERS 一樣：再多手機會整批失敗）。 */
 const LOAD_WORKERS = 6;
@@ -887,6 +887,10 @@ export class SampledInstruments {
     const notes = new Map([...have.values()].map((n) => [n.midi, { ...n, layers: [...n.layers] }]));
     const release = new Map((this.instruments.get(name)?.release?.notes || []).map((n) => [n.midi, n]));
     let releaseRate = this.instruments.get(name)?.release?.rate || 0;
+    // 上次（只抓到一半）已經就地乘過的正規化倍率：這次新抓的先乘上同一個倍率，整個樂器才在同一個基準，
+    // 不然最後的中位數會被舊的、已正規化的那一半帶走，新的那一半永遠小 6 dB
+    const prevGain = this.instruments.get(name)?.gain || 1;
+    const scaled = (pcm) => { if (pcm && prevGain !== 1) for (let i = 0; i < pcm.length; i++) pcm[i] *= prevGain; return pcm; };
     let failed = 0;
     let done = 0;
     // 同時抓幾個檔：先抓每個音高的第一條核心延音層，提早啟用真實取樣；再補其他力度層與釋音。
@@ -926,7 +930,8 @@ export class SampledInstruments {
         : had && had.takes && had.takes[take]);
       if (already) { done++; return; }   // 上次就抓到了（處理過的 pcm 也在），不重抓
       try {
-        let res = cache ? await cache.match(url) : null;
+        // 查所有快取（service worker 預快取的音檔也算），不是只查自己的：不然 SW 已經有的檔案會再存一份
+        let res = cache ? await caches.match(url) : null;
         if (!res) {
           res = await get(url);
           if (res && res.ok && cache) { try { cache.put(url, res.clone()); } catch {} }
@@ -943,13 +948,13 @@ export class SampledInstruments {
             const prepared = prepareSampleChannels(buffer);
             entry.layers.push({
               vel: vel === undefined ? 0 : vel,
-              pcm: prepared.mono,
-              ...(prepared.left && prepared.right ? { left: prepared.left, right: prepared.right } : {}),
+              pcm: scaled(prepared.mono),
+              ...(prepared.left && prepared.right ? { left: scaled(prepared.left), right: scaled(prepared.right) } : {}),
             });
           }
           else {
             if (!Array.isArray(entry.takes)) entry.takes = [];
-            entry.takes[take] = prepareSample(buffer);
+            entry.takes[take] = scaled(prepareSample(buffer));
           }
           notes.set(midi, entry);
         } else failed++;
@@ -967,6 +972,10 @@ export class SampledInstruments {
     const worker = async () => { while (todo.length) await one(todo.shift()); };
     await Promise.all(Array.from({ length: Math.min(LOAD_WORKERS, todo.length) }, worker));
     const hit = snapshot(true);
+    hit.gain *= prevGain;   // 累計倍率（下一次補抓要用）
+    // 正規化是就地改 pcm，但載入途中（提早發布）彈過的音已經把舊值複製成 AudioBuffer 快取起來了：
+    // 丟掉那些快取，下次播放用正規化後的值重做，不然那幾個音整個工作階段都小一截
+    if (hit.gain !== prevGain) { this._buffers = new WeakMap(); this._ownCache = null; }
     this.loadedCount = hit.notes.reduce((n, e) => n + e.layers.length, 0);
     this.total = urls.length;
     return hit;

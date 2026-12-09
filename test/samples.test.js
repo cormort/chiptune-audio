@@ -791,3 +791,50 @@ test('SampledInstruments: progressive loading publishes early, single-layer velo
   for (const s of sources) s.onended();
   assert.ok(filters.every((f) => f.disconnected) && panners.every((p) => p.disconnected) && gains.every((g) => g.disconnected));
 });
+
+// 正規化是就地改 pcm；這兩條是它跟「提早發布」與「只補缺的」之間的交互
+const toneBuffer = (amp) => {
+  const d = new Float32Array(4800);
+  for (let i = 0; i < d.length; i++) d[i] = amp * Math.sin(i / 7);
+  return { length: d.length, numberOfChannels: 1, sampleRate: 48000, getChannelData: () => d };
+};
+const recordingCtx = { sampleRate: 48000, createBuffer: (c, len) => { const d = new Float32Array(len); return { copyToChannel: (s) => d.set(s), getChannelData: () => d }; } };
+const quietInstrument = () => {
+  const notes = {};
+  for (let m = 48; m < 72; m += 2) notes[m] = `${m}.mp3`;
+  return { name: 'quiet', base: 'q/', notes: { ...notes, 48: [{ vel: 0, file: '48a' }, { vel: 0.5, file: '48b' }] } };
+};
+
+test('a note played while the instrument loads is not stuck at the pre-normalisation level', async () => {
+  const bank = new SampledInstruments(recordingCtx);
+  let early = null;
+  const fetchImpl = async () => {
+    await new Promise((r) => setTimeout(r, 1));
+    const inst = bank.instruments.get('quiet');
+    if (!early && inst) early = inst.notes[0].layers[0].pcm, bank.bufferFor(early, 48000);   // 彈了一下
+    return { ok: true, arrayBuffer: async () => new ArrayBuffer(4) };
+  };
+  const hit = await bank.load(quietInstrument(), { fetchImpl, decode: async () => toneBuffer(0.35) });
+  assert.ok(early, 'the instrument was never published early, the test proves nothing');
+  assert.ok(hit.gain > 1.5);
+  assert.ok(Math.abs(peak(bank.bufferFor(early, 48000).getChannelData(0)) - peak(early)) < 1e-6,
+    'the AudioBuffer made during loading kept the old, quieter samples');
+});
+
+test('finishing a half-loaded instrument puts every note on one level', async () => {
+  const bank = new SampledInstruments(recordingCtx);
+  let offline = true;
+  let n = 0;
+  const fetchImpl = async () => ({ ok: !(offline && n++ % 2), status: 503, arrayBuffer: async () => new ArrayBuffer(4) });
+  await quietly(() => bank.load(quietInstrument(), { fetchImpl, decode: async () => toneBuffer(0.35) }));
+  offline = false;
+  const hit = await bank.load(quietInstrument(), { fetchImpl, decode: async () => toneBuffer(0.35) });
+  const peaks = hit.notes.map((x) => peak(x.layers[0].pcm));
+  assert.ok(Math.max(...peaks) - Math.min(...peaks) < 1e-3, `levels differ: ${peaks.map((p) => p.toFixed(2)).join(' ')}`);
+  assert.ok(Math.abs(peaks[0] - 0.7) < 1e-3, 'normalised once, not twice');
+});
+
+test('drum and melodic samples share the cache the sample bank keeps (older names are deleted)', async () => {
+  const { SampledKit } = await import('../src/drums.js');
+  assert.equal(new SampledKit(null).cacheName, new SampledInstruments(null).cacheName);
+});
